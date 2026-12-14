@@ -1,4 +1,3 @@
-
 "use strict";
 
 /* ==========================================
@@ -739,131 +738,442 @@ function renderStats() {
 }
 
 /* ==========================================
-   CURATED SONG CATALOGUE
+   DISCOVERY ENGINE
+   Live catalogue search + varied recommendations
 ========================================== */
 
-const songDatabase = [
-    { title: "Space Song", artist: "Beach House", tags: ["dreamy", "calm", "slow", "warm"] },
-    { title: "Apocalypse", artist: "Cigarettes After Sex", tags: ["dreamy", "calm", "slow", "warm"] },
-    { title: "K.", artist: "Cigarettes After Sex", tags: ["dreamy", "calm", "slow"] },
-    { title: "Sweater Weather", artist: "The Neighbourhood", tags: ["dreamy", "chill", "mid-tempo", "warm"] },
-    { title: "The Night We Met", artist: "Lord Huron", tags: ["dreamy", "calm", "slow", "warm"] },
-    { title: "505", artist: "Arctic Monkeys", tags: ["chill", "dreamy", "mid-tempo", "bold"] },
-    { title: "Do I Wanna Know?", artist: "Arctic Monkeys", tags: ["bass-heavy", "chill", "mid-tempo", "bold"] },
-    { title: "After Dark", artist: "Mr.Kitty", tags: ["dreamy", "bass-heavy", "mid-tempo", "bold"] },
-    { title: "The Less I Know The Better", artist: "Tame Impala", tags: ["chill", "mid-tempo", "bass-heavy"] },
-    { title: "Midnight City", artist: "M83", tags: ["energetic", "bright", "fast", "dreamy"] },
-    { title: "Blinding Lights", artist: "The Weeknd", tags: ["energetic", "bright", "fast", "bold"] },
-    { title: "Levitating", artist: "Dua Lipa", tags: ["energetic", "bright", "fast"] },
-    { title: "R U Mine?", artist: "Arctic Monkeys", tags: ["energetic", "bass-heavy", "fast", "bold"] },
-    { title: "Nights", artist: "Frank Ocean", tags: ["chill", "dreamy", "mid-tempo", "warm"] },
-    { title: "505", artist: "Arctic Monkeys", tags: ["dreamy", "mid-tempo", "bold"] },
-    { title: "Somebody Else", artist: "The 1975", tags: ["dreamy", "chill", "mid-tempo"] },
-    { title: "Eventually", artist: "Tame Impala", tags: ["dreamy", "chill", "mid-tempo"] },
-    { title: "The Perfect Girl", artist: "Mareux", tags: ["dark", "dreamy", "mid-tempo", "bass-heavy"] },
-    { title: "505", artist: "Arctic Monkeys", tags: ["chill", "dreamy", "mid-tempo", "bold"] },
-    { title: "Electric Feel", artist: "MGMT", tags: ["bright", "chill", "mid-tempo"] }
-];
+// Only recommendation IDs and feedback are saved.
+// Uploaded MP3 files and audio data are never stored.
+const DISCOVERY_HISTORY_KEY = "midnightFrequency.recentRecommendations.v2";
+const DISCOVERY_LIKES_KEY = "midnightFrequency.likedRecommendations.v2";
+const DISCOVERY_SKIPS_KEY = "midnightFrequency.skippedRecommendations.v2";
 
-// Remove duplicate title/artist entries.
-const uniqueSongDatabase = [
-    ...new Map(
-        songDatabase.map(song => [
-            `${song.title.toLowerCase()}-${song.artist.toLowerCase()}`,
-            song
-        ])
-    ).values()
-];
+function injectDiscoveryStyles() {
+    if (document.getElementById("midnightDiscoveryStyles")) return;
 
-function getSongRecommendations() {
-    const vibeCounts = {};
+    const style = document.createElement("style");
+    style.id = "midnightDiscoveryStyles";
+    style.textContent = `
+        .recommendation-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .recommendation-toolbar .recommendation-note { margin: 0; }
+        .recommendation-refresh,
+        .recommendation-feedback {
+            border: 1px solid rgba(174, 190, 255, .24);
+            border-radius: 999px;
+            padding: 9px 14px;
+            color: #e9edff;
+            background: rgba(111, 130, 205, .13);
+            font: inherit;
+            font-size: .82rem;
+            cursor: pointer;
+            transition: background .2s ease, border-color .2s ease, transform .2s ease;
+        }
+        .recommendation-refresh:hover,
+        .recommendation-feedback:hover {
+            background: rgba(130, 151, 235, .23);
+            border-color: rgba(174, 190, 255, .48);
+            transform: translateY(-1px);
+        }
+        .recommendation-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .recommendation-feedback { padding: 7px 11px; font-size: .76rem; }
+        .recommendation-link {
+            display: inline-block;
+            margin-top: 9px;
+            color: #b8c6ff;
+            font-size: .82rem;
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }
+        .recommendation-art-fallback {
+            display: grid;
+            place-items: center;
+            min-height: 120px;
+            color: #c5ceff;
+            font-size: 2rem;
+            background: rgba(111, 130, 205, .12);
+        }
+        @media (max-width: 560px) {
+            .recommendation-toolbar { align-items: flex-start; flex-direction: column; }
+            .recommendation-refresh { width: 100%; }
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+injectDiscoveryStyles();
+
+function readSavedList(key) {
+    try {
+        const value = JSON.parse(localStorage.getItem(key) || "[]");
+        return Array.isArray(value) ? value : [];
+    } catch {
+        return [];
+    }
+}
+
+function saveList(key, list, limit = 60) {
+    try {
+        localStorage.setItem(key, JSON.stringify(list.slice(-limit)));
+    } catch (error) {
+        console.warn("Could not save discovery preference:", error);
+    }
+}
+
+function shuffle(items) {
+    const copy = [...items];
+    for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+}
+
+function getDiscoveryProfile() {
+    const counts = {};
+    let energyTotal = 0;
+    let bpmTotal = 0;
+    let bpmCount = 0;
 
     tracks.forEach(track => {
-        track.vibes.forEach(vibe => {
-            vibeCounts[vibe] = (vibeCounts[vibe] || 0) + 1;
+        energyTotal += track.energy || 0;
+        if (track.bpm) {
+            bpmTotal += track.bpm;
+            bpmCount++;
+        }
+
+        (track.vibes || []).forEach(vibe => {
+            counts[vibe] = (counts[vibe] || 0) + 1;
         });
     });
 
-    const topVibes = Object.entries(vibeCounts)
+    const orderedVibes = Object.entries(counts)
         .sort((a, b) => b[1] - a[1])
-        .slice(0, 4)
-        .map(item => item[0]);
+        .map(([vibe]) => vibe);
 
-    const uploadedNames = tracks.map(track =>
-        track.name.toLowerCase().replace(/\s+/g, " ").trim()
+    const averageEnergy = tracks.length ? energyTotal / tracks.length : 30;
+    const averageBpm = bpmCount ? bpmTotal / bpmCount : 110;
+    const likedGenres = readSavedList(DISCOVERY_LIKES_KEY)
+        .map(item => typeof item === "string" ? "" : (item.genre || ""))
+        .filter(Boolean);
+
+    // Give less common traits a chance too, so every search isn't identical.
+    const secondaryVibes = shuffle(orderedVibes.slice(1));
+    const primaryVibes = orderedVibes.slice(0, 2);
+
+    return {
+        vibes: [...primaryVibes, ...secondaryVibes].slice(0, 5),
+        averageEnergy,
+        averageBpm,
+        likedGenres
+    };
+}
+
+const discoverySearchTerms = {
+    dreamy: ["dream pop indie", "shoegaze alternative", "ethereal indie"],
+    calm: ["indie folk mellow", "ambient alternative", "soft indie"],
+    chill: ["chill alternative", "indie soul", "laid back indie"],
+    energetic: ["indie rock upbeat", "alternative dance", "energetic alt pop"],
+    slow: ["slowcore indie", "dream pop", "mellow alternative"],
+    "mid-tempo": ["indie alternative", "alternative R&B", "indie pop"],
+    fast: ["indie rock", "alt pop upbeat", "electronic alternative"],
+    "bass-heavy": ["alternative R&B", "dark electronic", "bass driven alternative"],
+    bright: ["synth pop", "indie dance", "bright alternative pop"],
+    warm: ["indie soul", "indie folk", "warm alternative"],
+    bold: ["alternative rock", "dark pop", "indie rock"],
+    dark: ["darkwave", "dark alternative", "moody electronic"]
+};
+
+function buildDiscoveryQueries(profile) {
+    const chosen = [];
+    const add = term => {
+        if (term && !chosen.includes(term)) chosen.push(term);
+    };
+
+    profile.vibes.forEach(vibe => {
+        const options = shuffle(discoverySearchTerms[vibe] || []);
+        if (options.length) add(options[0]);
+    });
+
+    profile.likedGenres.forEach(genre => add(`${genre} alternative music`));
+
+    if (profile.averageEnergy < 22) add("mellow indie alternative");
+    else if (profile.averageEnergy > 48) add("upbeat alternative music");
+    else add("indie pop alternative");
+
+    if (profile.averageBpm < 90) add("slow atmospheric music");
+    else if (profile.averageBpm > 125) add("upbeat indie electronic");
+
+    return shuffle(chosen).slice(0, 4);
+}
+
+function songIdentity(song) {
+    return `${song.title || ""}::${song.artist || ""}`.toLowerCase().trim();
+}
+
+function getUploadedTrackNames() {
+    return tracks.map(track => track.name.toLowerCase().replace(/\.mp3$/i, "").trim());
+}
+
+function isAlreadyInCollection(song, uploadedNames) {
+    const title = (song.title || "").toLowerCase().trim();
+    return uploadedNames.some(name =>
+        name && (name.includes(title) || title.includes(name))
+    );
+}
+
+async function searchMusicCatalogue(query) {
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=35&country=IN`;
+
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Music catalogue is temporarily unavailable.");
+
+    const data = await response.json();
+
+    return (data.results || [])
+        .filter(item => item.trackId && item.trackName && item.artistName)
+        .map(item => ({
+            id: String(item.trackId),
+            title: item.trackName,
+            artist: item.artistName,
+            album: item.collectionName || "",
+            genre: item.primaryGenreName || "",
+            artwork: item.artworkUrl100
+                ? item.artworkUrl100.replace("100x100", "600x600")
+                : "",
+            url: item.trackViewUrl || "",
+            preview: item.previewUrl || ""
+        }));
+}
+
+function scoreDiscoverySong(song, profile) {
+    const genreText = `${song.genre} ${song.title} ${song.album}`.toLowerCase();
+    let score = 1;
+
+    const genreSignals = {
+        dreamy: ["dream", "shoegaze", "ethereal", "ambient", "atmospheric"],
+        calm: ["folk", "acoustic", "ambient", "singer-songwriter"],
+        chill: ["indie", "soul", "r&b", "alternative"],
+        energetic: ["rock", "dance", "electronic", "pop"],
+        slow: ["slow", "ambient", "folk", "acoustic"],
+        "mid-tempo": ["indie", "alternative", "soul"],
+        fast: ["rock", "dance", "electronic", "punk"],
+        "bass-heavy": ["r&b", "hip-hop", "electronic", "dance"],
+        bright: ["pop", "synth", "dance", "disco"],
+        warm: ["soul", "folk", "acoustic", "indie"],
+        bold: ["rock", "alternative", "metal", "dark"],
+        dark: ["dark", "goth", "electronic", "wave", "alternative"]
+    };
+
+    const matched = [];
+    profile.vibes.forEach(vibe => {
+        const signals = genreSignals[vibe] || [];
+        if (signals.some(signal => genreText.includes(signal))) {
+            score += 1.5;
+            matched.push(vibe);
+        }
+    });
+
+    if (song.genre && profile.likedGenres.some(genre =>
+        genreText.includes(genre.toLowerCase()) ||
+        genre.toLowerCase().includes(song.genre.toLowerCase())
+    )) {
+        score += 2;
+    }
+
+    score += Math.random() * 1.25;
+
+    return { ...song, score, matched };
+}
+
+function chooseDiverseRecommendations(songs, count = 5) {
+    const recent = new Set(readSavedList(DISCOVERY_HISTORY_KEY));
+    const skipped = new Set(readSavedList(DISCOVERY_SKIPS_KEY));
+    const uploadedNames = getUploadedTrackNames();
+
+    const clean = songs.filter(song =>
+        !isAlreadyInCollection(song, uploadedNames) &&
+        !skipped.has(song.id)
     );
 
-    return uniqueSongDatabase
-        .filter(song =>
-            !uploadedNames.some(name =>
-                name.includes(song.title.toLowerCase()) ||
-                song.title.toLowerCase().includes(name)
-            )
-        )
-        .map(song => {
-            const matches = song.tags.filter(tag => topVibes.includes(tag));
-            return { ...song, matches, score: matches.length };
-        })
-        .filter(song => song.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 5);
+    const fresh = clean.filter(song => !recent.has(song.id));
+    const pool = fresh.length >= count ? fresh : clean;
+
+    const ranked = shuffle(pool).sort((a, b) => b.score - a.score);
+    const chosen = [];
+    const usedArtists = new Set();
+
+    // First pass: one track per artist for a more varied playlist.
+    for (const song of ranked) {
+        const artistKey = song.artist.toLowerCase();
+        if (!usedArtists.has(artistKey)) {
+            chosen.push(song);
+            usedArtists.add(artistKey);
+        }
+        if (chosen.length === count) break;
+    }
+
+    // Second pass: fill any remaining slots if the catalogue is narrow.
+    if (chosen.length < count) {
+        for (const song of ranked) {
+            if (!chosen.some(item => item.id === song.id)) chosen.push(song);
+            if (chosen.length === count) break;
+        }
+    }
+
+    const history = [...readSavedList(DISCOVERY_HISTORY_KEY), ...chosen.map(song => song.id)];
+    saveList(DISCOVERY_HISTORY_KEY, history, 80);
+
+    return chosen;
 }
+
+const recommendationOpeners = [
+    "Okay, hear me out —",
+    "This one could be your next repeat.",
+    "A little different, but stay with me.",
+    "I can see this fitting into your playlist.",
+    "This feels like a solid next discovery.",
+    "Not the obvious pick, and that's the fun part.",
+    "Your current sound led me to this one."
+];
+
+const recommendationReasons = {
+    dreamy: [
+        "Your tracks have that floaty, late-night side. This leans into it without being a copy.",
+        "You seem to enjoy music with atmosphere. This one has a similar kind of space.",
+        "There's a dreamy thread in your uploads, and this could fit right into that mood."
+    ],
+    calm: [
+        "Your collection has room for slower, softer sounds. This is worth a listen.",
+        "If you want something that doesn't rush, give this one a chance.",
+        "This keeps things relaxed while bringing a slightly different flavour."
+    ],
+    energetic: [
+        "Your uploads have some movement, and this brings another kind of energy.",
+        "For the moments when you want the playlist to wake up a little.",
+        "This has a stronger push, but it still sits near your current taste."
+    ],
+    "bass-heavy": [
+        "You seem to like a noticeable low end. This explores that side in a different way.",
+        "The sound profile points towards fuller, heavier sounds — this could work.",
+        "A good pick if you want that deeper, bass-led feel."
+    ],
+    bright: [
+        "There's a brighter side to your collection. This takes that in a fresh direction.",
+        "This could add a little colour to your current playlist.",
+        "A brighter sound, without feeling completely out of place."
+    ],
+    warm: [
+        "Your uploads have a warm side. This feels like a natural little detour.",
+        "This could sit nicely between the softer tracks in your collection.",
+        "A warm-sounding discovery that doesn't feel like the same old pick."
+    ],
+    dark: [
+        "There's a moodier side to your taste. This explores that lane.",
+        "If you're in the mood for something darker, this one's worth checking.",
+        "This adds another shade to the atmosphere in your collection."
+    ],
+    chill: [
+        "This keeps the relaxed feel but gives your playlist a new direction.",
+        "A laid-back pick that could grow on you after a couple of listens.",
+        "Your collection has a chill side, and this fits without copying it."
+    ],
+    default: [
+        "It shares a few broad music signals with your uploads, but brings its own sound.",
+        "This is a small step outside your usual lane — sometimes that's where the good finds are.",
+        "A fresh direction based on the overall feel of your collection."
+    ]
+};
 
 function explainMatch(song) {
-    const matches = song.matches;
+    const bestVibe = song.matched && song.matched.length
+        ? song.matched[0]
+        : "default";
+    const reasons = recommendationReasons[bestVibe] || recommendationReasons.default;
+    return `${recommendationOpeners[Math.floor(Math.random() * recommendationOpeners.length)]} ${reasons[Math.floor(Math.random() * reasons.length)]}`;
+}
 
-    if (matches.includes("dreamy")) {
-        return "Your collection has a dreamy side. This could fit that atmosphere.";
+function createRecommendationCard(song) {
+    const card = createElement("article", "recommendation-item");
+    const art = createElement("div", "recommendation-art");
+    const image = createElement("img");
+
+    image.alt = `${song.title} album artwork`;
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+
+    if (song.artwork) {
+        image.src = song.artwork;
+        art.appendChild(image);
+    } else {
+        art.appendChild(createElement("div", "recommendation-art-fallback", "♪"));
     }
 
-    if (matches.includes("bass-heavy")) {
-        return "Your audio profile leans towards stronger low frequencies. Try this direction.";
+    const content = createElement("div", "recommendation-content");
+    content.append(
+        createElement("h4", "recommendation-title", song.title),
+        createElement("p", "recommendation-artist", song.artist),
+        createElement("p", "recommendation-reason", explainMatch(song)),
+        createElement(
+            "span",
+            "recommendation-tag",
+            song.genre || "A new discovery"
+        )
+    );
+
+    if (song.url) {
+        const link = createElement("a", "recommendation-link", "Find this track");
+        link.href = song.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        content.appendChild(link);
     }
 
-    if (matches.includes("energetic")) {
-        return "Your collection shows a more energetic side. This is another direction to explore.";
-    }
+    const actions = createElement("div", "recommendation-actions");
+    const likeButton = createElement("button", "recommendation-feedback", "More like this");
+    const skipButton = createElement("button", "recommendation-feedback", "Not my vibe");
 
-    if (matches.includes("calm")) {
-        return "Your collection has a calmer profile. This could be a good next listen.";
-    }
+    likeButton.type = "button";
+    skipButton.type = "button";
 
-    return "This track shares some of the audio-pattern tags found in your collection.";
+    likeButton.addEventListener("click", () => {
+        const likes = readSavedList(DISCOVERY_LIKES_KEY);
+        if (!likes.some(item => item && item.id === song.id)) {
+            likes.push({ id: song.id, genre: song.genre, title: song.title });
+        }
+        saveList(DISCOVERY_LIKES_KEY, likes);
+        showStatus(`Got it. I'll look for more around ${song.genre || "this sound"}.`);
+        renderRecommendations();
+    });
+
+    skipButton.addEventListener("click", () => {
+        const skips = readSavedList(DISCOVERY_SKIPS_KEY);
+        if (!skips.includes(song.id)) skips.push(song.id);
+        saveList(DISCOVERY_SKIPS_KEY, skips);
+        showStatus("Fair enough. I'll leave this one out of your next picks.");
+        renderRecommendations();
+    });
+
+    actions.append(likeButton, skipButton);
+    content.appendChild(actions);
+    card.append(art, content);
+
+    return card;
 }
 
 /* ==========================================
-   ALBUM ARTWORK — FREE ITUNES SEARCH
-========================================== */
-
-async function getAlbumArtwork(song) {
-    const query = encodeURIComponent(`${song.title} ${song.artist}`);
-    const url = `https://itunes.apple.com/search?term=${query}&entity=song&limit=5`;
-
-    try {
-        const response = await fetch(url);
-
-        if (!response.ok) throw new Error("Artwork search failed");
-
-        const data = await response.json();
-
-        const match = data.results.find(item =>
-            item.trackName &&
-            item.artistName &&
-            item.trackName.toLowerCase() === song.title.toLowerCase() &&
-            item.artistName.toLowerCase().includes(song.artist.toLowerCase())
-        ) || data.results[0];
-
-        if (!match || !match.artworkUrl100) return "";
-
-        return match.artworkUrl100.replace("100x100", "600x600");
-    } catch (error) {
-        console.warn("Could not load artwork:", song.title, error);
-        return "";
-    }
-}
-
-/* ==========================================
-   RECOMMENDATION CARDS
+   RECOMMENDATION DISPLAY
 ========================================== */
 
 async function renderRecommendations() {
@@ -874,70 +1184,102 @@ async function renderRecommendations() {
 
     if (!tracks.length) {
         recommendationList.textContent =
-            "Add some tracks first. Your next discoveries will show up here.";
+            "Add a few tracks first. I'll use their sound to find your next discoveries.";
         return;
     }
 
-    const recommendations = getSongRecommendations();
+    const heading = createElement("div", "recommendation-toolbar");
+    heading.appendChild(createElement(
+        "p",
+        "recommendation-note",
+        "Fresh picks, based on the sound of your collection."
+    ));
 
-    if (!recommendations.length) {
-        recommendationList.textContent =
-            "Your collection is still building its profile. Add a few more tracks for better matches.";
-        return;
-    }
+    const refreshButton = createElement(
+        "button",
+        "recommendation-refresh",
+        "Find me something new"
+    );
 
-    const grid = createElement("div", "recommendation-grid");
-    recommendationList.appendChild(grid);
+    refreshButton.type = "button";
+    refreshButton.addEventListener("click", () => renderRecommendations());
 
-    const cards = recommendations.map(song => {
-        const card = createElement("article", "recommendation-item");
-        const art = createElement("div", "recommendation-art");
-        const image = createElement("img");
+    heading.appendChild(refreshButton);
+    recommendationList.appendChild(heading);
 
-        image.alt = `${song.title} album artwork`;
-        image.loading = "lazy";
-        image.referrerPolicy = "no-referrer";
+    const loading = createElement(
+        "p",
+        "recommendation-loading",
+        "Looking beyond your usual playlist..."
+    );
 
-        art.appendChild(image);
+    recommendationList.appendChild(loading);
 
-        const content = createElement("div", "recommendation-content");
+    try {
+        const profile = getDiscoveryProfile();
+        const queries = buildDiscoveryQueries(profile);
 
-        content.append(
-            createElement("h4", "recommendation-title", song.title),
-            createElement("p", "recommendation-artist", song.artist),
-            createElement("p", "recommendation-reason", explainMatch(song)),
-            createElement(
-                "span",
-                "recommendation-tag",
-                `${song.matches.length} vibe match${song.matches.length === 1 ? "" : "es"}`
-            )
+        const results = await Promise.allSettled(
+            queries.map(query => searchMusicCatalogue(query))
         );
-
-        card.append(art, content);
-        grid.appendChild(card);
-
-        return { song, image };
-    });
-
-    for (const item of cards) {
-        const artwork = await getAlbumArtwork(item.song);
 
         if (requestId !== recommendationRequest) return;
 
-        if (artwork) {
-            item.image.src = artwork;
-        } else {
-            item.image.style.display = "none";
+        const catalogue = results
+            .filter(result => result.status === "fulfilled")
+            .flatMap(result => result.value);
+
+        const unique = [...new Map(
+            catalogue.map(song => [song.id, song])
+        ).values()];
+
+        if (!unique.length) {
+            loading.textContent =
+                "The music catalogue isn't responding right now. Try again in a moment.";
+            return;
+        }
+
+        const scored = unique.map(song =>
+            scoreDiscoverySong(song, profile)
+        );
+
+        const recommendations = chooseDiverseRecommendations(scored, 5);
+
+        if (requestId !== recommendationRequest) return;
+
+        loading.remove();
+
+        if (!recommendations.length) {
+            recommendationList.appendChild(createElement(
+                "p",
+                "recommendation-empty",
+                "You've explored most of these picks. Add a few more tracks or try again later for a wider search."
+            ));
+            return;
+        }
+
+        const grid = createElement("div", "recommendation-grid");
+
+        recommendations.forEach(song => {
+            grid.appendChild(createRecommendationCard(song));
+        });
+
+        recommendationList.appendChild(grid);
+
+        recommendationList.appendChild(createElement(
+            "p",
+            "recommendation-note",
+            "Picks are discovered through the iTunes music catalogue and matched using estimated audio patterns and catalogue genres. Your recent picks help reduce repeats on this browser."
+        ));
+
+    } catch (error) {
+        console.error("Recommendation search failed:", error);
+
+        if (requestId === recommendationRequest) {
+            loading.textContent =
+                "Couldn't reach the music catalogue. Check your connection and try again.";
         }
     }
-
-    if (requestId !== recommendationRequest) return;
-
-    recommendationList.appendChild(createElement(
-        "p",
-        "recommendation-note",
-        "Recommendations are matched using audio-pattern estimates and a curated song catalogue. Album artwork is retrieved from the iTunes Search service when available."
-    ));
 }
 
 /* ==========================================
